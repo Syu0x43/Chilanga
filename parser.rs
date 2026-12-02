@@ -164,10 +164,12 @@ impl Parser {
                 "int" => Some(Type::Int),
                 "char" => Some(Type::Char),
                 "float" => Some(Type::Float),
+                _ => None,
             },
             _ => None,
         }
     }
+
 
     fn parseType(&mut self) -> ParseResult<Type> {
         match self.peekType() {
@@ -178,4 +180,275 @@ impl Parser {
             None => self.err("Expected type"),
         }
     }
+
+    fn parseFunction(&mut self) -> ParseResult<Function> {
+        let ret = self.parseType()?;
+        let (name, line) = self.expectIdentifier()?;
+        self.expectSymbol('(')?;
+
+        let mut params = Vec::new();
+        if !self.checkSymbol(')') {
+            loop {
+                let ty = self.parseType()?;
+
+                let (pname, _) = self.expectIdentifier()?;
+                params.push(Param{ty, name:pname, modifier});
+                if !self.consumeSymbol(',') {
+                    break;
+                }
+            }
+        }
+        self.expect_symbol(')')?;
+        self.expect_symbol('{')?;
+        let body = self.parseBlockBody()?;
+        Ok(Function { ret, name, params, body, line })
+    }
+
+    fn parseBlockBody(&mut self) -> ParseResult<Vec<Smt>> {
+        let mut stmts = Vec::new();
+        while !self.checkSymbol('}') {
+            if self.peek().is_none(){
+                return self.err("} not closed");
+            }
+            stmts.push(self.parseStatements()?);
+        }
+        self.expectSymbol('}')?;
+        Ok(stmts)
+    }
+
+    fn parseStmt(&mut self) -> ParseResult<Stmt> {
+     let tok = match self.advance() {
+            Some(t) => t,
+            None => return self.err("expected sentence"),
+        };
+ 
+        match &tok.tokenType {
+            TokenType::Symbol('{') => Ok(Stmt::Block(self.parseBlockBody()?)),
+            // ;  (sentencia vacía)
+            TokenType::Symbol(';') => Ok(Stmt::Block(Vec::new())),
+ 
+            TokenType::Keyword(k) => match k.as_str() {
+                "if" => self.parseIf(),
+                "while" => self.parseWhile(),
+                "for" => self.parseFor(),
+                "return" => self.parseReturn(),
+  
+                "int" => self.finishVarDecl(Modifier::None, Type::Int),
+                "char" => self.finishVarDecl(Modifier::None, Type::Char),
+                "float" => self.finishVarDecl(Modifier::None, Type::Float),
+ 
+                _ => self.parseExprStmtFromStart(),
+            },
+ 
+            _ => self.parseExprStmtFromStart()
+        }
+
+           
+    }
+
+    fn parseExprStmtFromStart(&mut self) -> ParseResult<Stmt>{
+
+        self.retreat();
+        let e = self.parseExpr()?;
+        self.expectSymbol(';')?;
+        Ok(Stmt::Expr(e))
+    
+    }
+
+    fn parseReturn(&mut self) -> ParseResult<Stmt> {
+        
+        let value = if self.checkSymbol(';') {
+            None
+        } else {
+            Some(self.parseExpr()?)
+        };
+        self.expectSymbol(';')?;
+        Ok(Stmt::Return(value))
+
+    }
+
+    fn parseVarDecl(&mut self) -> ParseResult<Stmt> {
+       
+        let modifier = se;f.parseModifier()?;
+        let ty = self.parseType()?;
+        self.finishVarDecl(modifier, ty)
+    }
+
+    fn finishVarDecl() -> ParseResult<Stmt> {
+        
+        let (name, line) = self.expectIdentifier()?;
+        let init = if self.consumeOp(&["="].is_some()) {
+            Some(self.parseExpr()?)
+        } else {
+            None
+        };
+        self.expectSymbol(';');
+        Ok(Stmt::VarDecl {ty, name, init, modifier, line})
+    }
+
+    fn parseIf(&mut self) -> ParseResult<Stmt> {
+       
+        self.expectedSymbol('(')?;
+        let cond = self.parseExpr()?;
+        self.expectSymbol(')')?;
+        let thenBranch = Box::new(self.parseStmt()?);
+        let elseBranch = if self.consumeKeyword("else") {
+            Some(Box::new(self.parseStmt()?))
+        } else {
+            None
+        };
+        Ok(Stmt::If { cond, thenBranch, elseBranch})
+
+    }
+    
+    fn parseWhile(&mut self) -> ParseResult<Stmt> {
+
+        self.expectSymbol('(')?;
+        let cond = self.parseExpr()?;
+        self.expectSymbol(')')?;
+        let body = Box::new(self.parseStmt()?);
+        Ok(Stmt::While{ cond, body })
+    }
+
+    fn parseFor(&mut self) -> ParseResult<Stmt> {
+        
+        self.expectSymbol('(')?;
+        let init = if self.consumeSymbol(';') {
+            None
+        } else if self.peekType().isSome(){
+            Some(Box::new(self.parseVarDecl()?))
+        }
+        else {
+            let e = self.parseExpr()?;
+            self.expectSymbol(';')?;
+            Some(Box::new(Stmt::Expr(e)))
+        };
+    }
+
+    pub fn parseExpr(&mut self) -> ParseResult<Expr> {
+        self.parseAssignment()
+    }
+
+    fn parseAssignment(&mut self) -> ParseResult<Expr> {
+        let lhs = self.parseEquality()?;
+        if self.consumeOp(&["="]).is_some() {
+            return match lhs {
+                Expr::Var{name, line} => {
+                    let value = Box::new(self.parseAssignment()?);
+                    Ok(Expr::Assign{name, value, line})
+                }
+                _ => self.err("left of `=` must be a variable"),
+            };
+        }
+        Ok(lhs)
+    }
+
+    fn binary(&self, op: &str) -> BinaryOp {
+            match op {
+            "+" => BinaryOp::Add,
+            "-" => BinaryOp::Sub,
+            "*" => BinaryOp::Mul,
+            "/" => BinaryOp::Div,
+            "==" => BinaryOp::Eq,
+            "!=" => BinaryOp::Ne,
+            "<" => BinaryOp::Lt,
+            "<=" => BinaryOp::Le,
+            ">" => BinaryOp::Gt,
+            ">=" => BinaryOp::Ge,
+            _ => unreachable!("operador binario desconocido: {op}"),
+        }
+    }
+
+    fn parseLevel(&mut Self, ops: &[&str], next: fn(&mut Self) -> ParseResult<Expr>) -> ParseResult{
+        let mut lhs = next(self)?;
+        while let Some(op) = self.consumeOp(ops) {
+            let rhs = next(self)?;
+            lhs = Expr::Binary {
+                op: self.binary(&op),
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+            };
+        }
+        Ok(lhs)
+    }
+
+    fn parseEquality(&mut self) -> ParseResult<Expr> {
+        self.parseLevel(&["==", "!="], Self::parseRelational)
+    }
+
+    fn parseRelational(&mut self) -> ParseResult<Expr> {
+        self.parseLevel(&["<", "<=", ">", ">="], Self::parseAdditive)
+    }
+
+    fn parseAdditive(&mut self) -> ParseResult<Expr> {
+        self.parseLevel(&["=", "-"], Self:: parseTerm)
+    }
+
+    fn parseTerm(&mut self) -> ParseResult<Expr> {
+        self.parseLevel(&["*", "/"], Self::parseUnary)
+    }
+
+    fn parseUnary(&mut self) -> ParseResult<Expr> {
+        
+        if self.consumeOp(&["-"]).is_some(){
+            let expr = Box::new(self.parseUnary()?);
+            return Ok(Expr::Unary {op: UnaryOp::Neg, expr});
+        }
+
+        if self.consumeOp(&["!"]).is_some(){
+            let expr = Box::new(self.parseUnary()?);
+            return Ok(Expr::Unary {op: UnaryOp::Not, expr })
+        }
+
+        self.parsePrimary()
+    }
+
+    fn parsePrimary(&mut self) -> ParseResult<Expr> {
+        let tok = match self.peek() {
+            Some(t) => t.clone(),
+            None => return self.err("Expected expression")
+        };
+
+        match tok.tokenType {
+            TokenType::Literal(LiteralValue::Integer(n)) => {
+                self.pos += 1;
+                Ok(Expr::Int(n))
+            }
+            
+            TokenType::Literal(LiteralValue::Char(c)) => {
+                self.pos += 1;
+                Ok(Expr::Char(c))
+            }
+
+            TokenType::Identifier(name) => {
+                self.pos += 1;
+                if self.consumeSymbol('(') {
+                    let mut args = Vec::new();
+                    if !self.checkSymbol(')') {
+                        loop {
+                            args.push(self.parseExpr()?);
+                            if !self.consumeSymbol(','){
+                                break;
+                            }
+                        }
+                    }
+                    self.expectSymbol(')')?;
+                    Ok(Expr::Call {name, args, line:tok.line})
+                } else {
+                    Ok(Expr::Var {name, line: tok.line})
+                }
+            }
+
+            TokenType::Symbol('(') => {
+                self.pos += 1;
+                let e = self.parseExpr()?;
+                self.expectSymbol(')')?;
+                Ok(e)
+            }
+
+            _ => self.err("Expected expression")
+        }
+
+    }
+
 }
