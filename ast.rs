@@ -15,6 +15,7 @@ pub enum BinaryOp {
     Add,
     Sub,
     Mul,
+    Mod,
     Div,
     Eq,
     Ne,
