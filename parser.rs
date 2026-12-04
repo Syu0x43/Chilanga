@@ -1,27 +1,27 @@
 use crate::ast::*;
 use crate::lexer::{LiteralValue, Token, TokenType};
 
-pub type ParseResult<T> = Result<T, string>;
+pub type ParseResult<T> = Result<T, String>;
 
 pub struct Parser {
     tokens: Vec<Token>,
+    pos: usize,
 }
 
 impl Parser {
     pub fn new(tokens: Vec<Token>) -> Self {
-        Parser { tokens }
+        Parser { tokens, pos: 0 }
     }
 
-    pub fn parseStatements(mut self) -> ParseResult<Program> {
+    pub fn parseProgram(mut self) -> ParseResult<Program> {
         for token in &self.tokens {
             if let TokenType::Error(msg) = &token.token_type {
-                return Err(format!("{}:{}: Error: {}", token.line, t.column, msg));
+                return Err(format!("{}:{}: Error: {}", token.line, token.column, msg));
             }
         }
-        //Pre proccesing erro tokens
         let mut functions = Vec::new();
         while self.peek().is_some() {
-            functions.push(self.parseFunctions()?);
+            functions.push(self.parseFunction()?);
         }
         Ok(Program { functions })
     }
@@ -30,21 +30,22 @@ impl Parser {
         self.tokens.get(self.pos)
     }
 
-    fn peekAt(&self, offset: Int) {
+    fn peekAt(&self, offset: usize) -> Option<&Token> {
         self.tokens.get(self.pos + offset)
     }
 
+    #[allow(dead_code)]
     fn advance(&mut self) -> Option<Token> {
         let token = self.tokens.get(self.pos).cloned();
         if token.is_some() {
             self.pos += 1;
         }
-        return token;
+        token
     }
 
     fn here(&self) -> (usize, usize) {
         match self.peek() {
-            Some(t) => (token.line, token.column),
+            Some(t) => (t.line, t.column),
             None => self
                 .tokens
                 .last()
@@ -56,9 +57,9 @@ impl Parser {
     fn describeCurrent(&self) -> String {
         match self.peek() {
             None => "EOF".to_string(),
-            Some(t) => match &token.token_type {
+            Some(t) => match &t.token_type {
                 TokenType::Literal(v) => format!("Literal {:?}", v),
-                _ => format!("{}", token.lexeme),
+                _ => t.lexeme.to_string(),
             },
         }
     }
@@ -66,7 +67,7 @@ impl Parser {
     fn err<T>(&self, msg: impl AsRef<str>) -> ParseResult<T> {
         let (l, c) = self.here();
         Err(format!(
-            "{}:{}:{} Found {}",
+            "{}:{}: {}. Found {}",
             l,
             c,
             msg.as_ref(),
@@ -75,7 +76,7 @@ impl Parser {
     }
 
     fn checkSymbol(&self, c: char) -> bool {
-        matches!(self.peek(), Some(Token { token_type: TokenType::Symbols(s), ..}) if *s == c)
+        matches!(self.peek(), Some(Token { token_type: TokenType::Symbol(s), .. }) if *s == c)
     }
 
     fn consumeSymbol(&mut self, c: char) -> bool {
@@ -96,10 +97,10 @@ impl Parser {
     }
 
     fn checkKeyword(&self, kw: &str) -> bool {
-        matches!(self.peek(), Some(Token{ token_type:TokenType::Keyword(k), .. }) if k == kw)
+        matches!(self.peek(), Some(Token { token_type: TokenType::Keyword(k), .. }) if k.as_str() == kw)
     }
 
-    fn consumeKeyword(&mut self, kw: &str) {
+    fn consumeKeyword(&mut self, kw: &str) -> bool {
         if self.checkKeyword(kw) {
             self.pos += 1;
             true
@@ -111,7 +112,7 @@ impl Parser {
     fn expectIdentifier(&mut self) -> ParseResult<(String, usize)> {
         match self.peek() {
             Some(Token {
-                token_type: TokenType::Identfier(n),
+                token_type: TokenType::Identifier(n),
                 line,
                 ..
             }) => {
@@ -170,7 +171,6 @@ impl Parser {
         }
     }
 
-
     fn parseType(&mut self) -> ParseResult<Type> {
         match self.peekType() {
             Some(t) => {
@@ -181,6 +181,10 @@ impl Parser {
         }
     }
 
+    fn parseModifier(&mut self) -> ParseResult<Modifier> {
+        Ok(Modifier::None)
+    }
+
     fn parseFunction(&mut self) -> ParseResult<Function> {
         let ret = self.parseType()?;
         let (name, line) = self.expectIdentifier()?;
@@ -189,74 +193,91 @@ impl Parser {
         let mut params = Vec::new();
         if !self.checkSymbol(')') {
             loop {
+                let modifier = self.parseModifier()?;
                 let ty = self.parseType()?;
-
                 let (pname, _) = self.expectIdentifier()?;
-                params.push(Param{ty, name:pname, modifier});
+                params.push(Param {
+                    ty,
+                    name: pname,
+                    modifier,
+                });
                 if !self.consumeSymbol(',') {
                     break;
                 }
             }
         }
-        self.expect_symbol(')')?;
-        self.expect_symbol('{')?;
+        self.expectSymbol(')')?;
+        self.expectSymbol('{')?;
         let body = self.parseBlockBody()?;
-        Ok(Function { ret, name, params, body, line })
+        Ok(Function {
+            ret,
+            name,
+            params,
+            body,
+            line,
+        })
     }
 
-    fn parseBlockBody(&mut self) -> ParseResult<Vec<Smt>> {
+    // Se llama cuando ya se consumió '{'
+    fn parseBlockBody(&mut self) -> ParseResult<Vec<Stmt>> {
         let mut stmts = Vec::new();
         while !self.checkSymbol('}') {
-            if self.peek().is_none(){
-                return self.err("} not closed");
+            if self.peek().is_none() {
+                return self.err("Unclosed block, expected }");
             }
-            stmts.push(self.parseStatements()?);
+            stmts.push(self.parseStmt()?);
         }
         self.expectSymbol('}')?;
         Ok(stmts)
     }
 
     fn parseStmt(&mut self) -> ParseResult<Stmt> {
-     let tok = match self.advance() {
-            Some(t) => t,
-            None => return self.err("expected sentence"),
+        let tok = match self.peek() {
+            Some(t) => t.clone(),
+            None => return self.err("Expected statement"),
         };
- 
-        match &tok.tokenType {
-            TokenType::Symbol('{') => Ok(Stmt::Block(self.parseBlockBody()?)),
-            // ;  (sentencia vacía)
-            TokenType::Symbol(';') => Ok(Stmt::Block(Vec::new())),
- 
-            TokenType::Keyword(k) => match k.as_str() {
-                "if" => self.parseIf(),
-                "while" => self.parseWhile(),
-                "for" => self.parseFor(),
-                "return" => self.parseReturn(),
-  
-                "int" => self.finishVarDecl(Modifier::None, Type::Int),
-                "char" => self.finishVarDecl(Modifier::None, Type::Char),
-                "float" => self.finishVarDecl(Modifier::None, Type::Float),
- 
-                _ => self.parseExprStmtFromStart(),
-            },
- 
-            _ => self.parseExprStmtFromStart()
-        }
 
-           
+        match &tok.token_type {
+            TokenType::Symbol('{') => {
+                self.pos += 1;
+                Ok(Stmt::Block(self.parseBlockBody()?))
+            }
+            // ';' (sentencia vacía)
+            TokenType::Symbol(';') => {
+                self.pos += 1;
+                Ok(Stmt::Block(Vec::new()))
+            }
+            TokenType::Keyword(k) => match k.as_str() {
+                "if" => {
+                    self.pos += 1;
+                    self.parseIf()
+                }
+                "while" => {
+                    self.pos += 1;
+                    self.parseWhile()
+                }
+                "for" => {
+                    self.pos += 1;
+                    self.parseFor()
+                }
+                "return" => {
+                    self.pos += 1;
+                    self.parseReturn()
+                }
+                "int" | "char" | "float" => self.parseVarDecl(),
+                _ => self.parseExprStmt(),
+            },
+            _ => self.parseExprStmt(),
+        }
     }
 
-    fn parseExprStmtFromStart(&mut self) -> ParseResult<Stmt>{
-
-        self.retreat();
+    fn parseExprStmt(&mut self) -> ParseResult<Stmt> {
         let e = self.parseExpr()?;
         self.expectSymbol(';')?;
         Ok(Stmt::Expr(e))
-    
     }
 
     fn parseReturn(&mut self) -> ParseResult<Stmt> {
-        
         let value = if self.checkSymbol(';') {
             None
         } else {
@@ -264,31 +285,30 @@ impl Parser {
         };
         self.expectSymbol(';')?;
         Ok(Stmt::Return(value))
-
     }
 
+    // Declaración completa, incluyendo el ';' final
     fn parseVarDecl(&mut self) -> ParseResult<Stmt> {
-       
-        let modifier = se;f.parseModifier()?;
+        let modifier = self.parseModifier()?;
         let ty = self.parseType()?;
-        self.finishVarDecl(modifier, ty)
-    }
-
-    fn finishVarDecl() -> ParseResult<Stmt> {
-        
         let (name, line) = self.expectIdentifier()?;
-        let init = if self.consumeOp(&["="].is_some()) {
+        let init = if self.consumeOp(&["="]).is_some() {
             Some(self.parseExpr()?)
         } else {
             None
         };
-        self.expectSymbol(';');
-        Ok(Stmt::VarDecl {ty, name, init, modifier, line})
+        self.expectSymbol(';')?;
+        Ok(Stmt::VarDecl {
+            ty,
+            name,
+            init,
+            modifier,
+            line,
+        })
     }
 
     fn parseIf(&mut self) -> ParseResult<Stmt> {
-       
-        self.expectedSymbol('(')?;
+        self.expectSymbol('(')?;
         let cond = self.parseExpr()?;
         self.expectSymbol(')')?;
         let thenBranch = Box::new(self.parseStmt()?);
@@ -297,32 +317,58 @@ impl Parser {
         } else {
             None
         };
-        Ok(Stmt::If { cond, thenBranch, elseBranch})
-
+        Ok(Stmt::If {
+            cond,
+            thenBranch,
+            elseBranch,
+        })
     }
-    
-    fn parseWhile(&mut self) -> ParseResult<Stmt> {
 
+    fn parseWhile(&mut self) -> ParseResult<Stmt> {
         self.expectSymbol('(')?;
         let cond = self.parseExpr()?;
         self.expectSymbol(')')?;
         let body = Box::new(self.parseStmt()?);
-        Ok(Stmt::While{ cond, body })
+        Ok(Stmt::While { cond, body })
     }
 
     fn parseFor(&mut self) -> ParseResult<Stmt> {
-        
         self.expectSymbol('(')?;
+
+        // init
         let init = if self.consumeSymbol(';') {
             None
-        } else if self.peekType().isSome(){
-            Some(Box::new(self.parseVarDecl()?))
-        }
-        else {
+        } else if self.peekType().is_some() {
+            Some(Box::new(self.parseVarDecl()?)) // ya consume ';'
+        } else {
             let e = self.parseExpr()?;
             self.expectSymbol(';')?;
             Some(Box::new(Stmt::Expr(e)))
         };
+
+        // cond
+        let cond = if self.checkSymbol(';') {
+            None
+        } else {
+            Some(self.parseExpr()?)
+        };
+        self.expectSymbol(';')?;
+
+        // step
+        let step = if self.checkSymbol(')') {
+            None
+        } else {
+            Some(self.parseExpr()?)
+        };
+        self.expectSymbol(')')?;
+
+        let body = Box::new(self.parseStmt()?);
+        Ok(Stmt::For {
+            init,
+            cond,
+            step,
+            body,
+        })
     }
 
     pub fn parseExpr(&mut self) -> ParseResult<Expr> {
@@ -333,18 +379,18 @@ impl Parser {
         let lhs = self.parseEquality()?;
         if self.consumeOp(&["="]).is_some() {
             return match lhs {
-                Expr::Var{name, line} => {
+                Expr::Var { name, line } => {
                     let value = Box::new(self.parseAssignment()?);
-                    Ok(Expr::Assign{name, value, line})
+                    Ok(Expr::Assign { name, value, line })
                 }
-                _ => self.err("left of `=` must be a variable"),
+                _ => self.err("Left side of `=` must be a variable"),
             };
         }
         Ok(lhs)
     }
 
     fn binary(&self, op: &str) -> BinaryOp {
-            match op {
+        match op {
             "+" => BinaryOp::Add,
             "-" => BinaryOp::Sub,
             "*" => BinaryOp::Mul,
@@ -359,7 +405,11 @@ impl Parser {
         }
     }
 
-    fn parseLevel(&mut Self, ops: &[&str], next: fn(&mut Self) -> ParseResult<Expr>) -> ParseResult{
+    fn parseLevel(
+        &mut self,
+        ops: &[&str],
+        next: fn(&mut Self) -> ParseResult<Expr>,
+    ) -> ParseResult<Expr> {
         let mut lhs = next(self)?;
         while let Some(op) = self.consumeOp(ops) {
             let rhs = next(self)?;
@@ -381,7 +431,7 @@ impl Parser {
     }
 
     fn parseAdditive(&mut self) -> ParseResult<Expr> {
-        self.parseLevel(&["=", "-"], Self:: parseTerm)
+        self.parseLevel(&["+", "-"], Self::parseTerm)
     }
 
     fn parseTerm(&mut self) -> ParseResult<Expr> {
@@ -389,15 +439,20 @@ impl Parser {
     }
 
     fn parseUnary(&mut self) -> ParseResult<Expr> {
-        
-        if self.consumeOp(&["-"]).is_some(){
+        if self.consumeOp(&["-"]).is_some() {
             let expr = Box::new(self.parseUnary()?);
-            return Ok(Expr::Unary {op: UnaryOp::Neg, expr});
+            return Ok(Expr::Unary {
+                op: UnaryOp::Neg,
+                expr,
+            });
         }
 
-        if self.consumeOp(&["!"]).is_some(){
+        if self.consumeOp(&["!"]).is_some() {
             let expr = Box::new(self.parseUnary()?);
-            return Ok(Expr::Unary {op: UnaryOp::Not, expr })
+            return Ok(Expr::Unary {
+                op: UnaryOp::Not,
+                expr,
+            });
         }
 
         self.parsePrimary()
@@ -406,18 +461,18 @@ impl Parser {
     fn parsePrimary(&mut self) -> ParseResult<Expr> {
         let tok = match self.peek() {
             Some(t) => t.clone(),
-            None => return self.err("Expected expression")
+            None => return self.err("Expected expression"),
         };
 
-        match tok.tokenType {
+        match &tok.token_type {
             TokenType::Literal(LiteralValue::Integer(n)) => {
                 self.pos += 1;
-                Ok(Expr::Int(n))
+                Ok(Expr::Int(*n))
             }
-            
+
             TokenType::Literal(LiteralValue::Char(c)) => {
                 self.pos += 1;
-                Ok(Expr::Char(c))
+                Ok(Expr::Char(*c))
             }
 
             TokenType::Identifier(name) => {
@@ -427,15 +482,22 @@ impl Parser {
                     if !self.checkSymbol(')') {
                         loop {
                             args.push(self.parseExpr()?);
-                            if !self.consumeSymbol(','){
+                            if !self.consumeSymbol(',') {
                                 break;
                             }
                         }
                     }
                     self.expectSymbol(')')?;
-                    Ok(Expr::Call {name, args, line:tok.line})
+                    Ok(Expr::Call {
+                        name: name.clone(),
+                        args,
+                        line: tok.line,
+                    })
                 } else {
-                    Ok(Expr::Var {name, line: tok.line})
+                    Ok(Expr::Var {
+                        name: name.clone(),
+                        line: tok.line,
+                    })
                 }
             }
 
@@ -446,9 +508,7 @@ impl Parser {
                 Ok(e)
             }
 
-            _ => self.err("Expected expression")
+            _ => self.err("Expected expression"),
         }
-
     }
-
 }

@@ -1,11 +1,9 @@
-use crate::lexer::TokenType::Operator;
-
 const SYMBOLS: &str = "<>+-*/%=!:";
 
 const PUNCTUATORS: &str = "(){}[];,.";
 
-const KEYWORDS: &[&str; 8] = &[
-    "char", "int", "else", "float", "for", "if", "return", "void",
+const KEYWORDS: &[&str] = &[
+    "char", "int", "else", "float", "for", "if", "return", "void", "while",
 ];
 
 #[derive(Debug, Clone, PartialEq)]
